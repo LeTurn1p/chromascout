@@ -1,0 +1,11 @@
+# Python packages for the motor bridge on the Raspberry Pi (venv/ at the top of the repository):
+#   python3 -m venv venv && venv/bin/pip install -r requirements-pi.txt
+# The camera and the hub use the system Python instead:
+#   sudo apt install -y python3-picamera2 python3-opencv python3-yaml python3-numpy
+# Everything ROS runs in the Docker image (robot/Dockerfile).
+gopigo3==1.1.1
+spidev==3.8
+smbus2==0.6.1
+pyyaml==6.0.4
+adafruit-circuitpython-vl53l0x==3.6.19
+adafruit-extended-bus==1.0.2

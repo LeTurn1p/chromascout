@@ -1,0 +1,24 @@
+# YDLIDAR X4-Pro settings for ydlidar_ros2_driver
+/**:
+  ros__parameters:
+    port: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+    frame_id: laser_frame
+    ignore_array: ""
+    baudrate: 128000
+    lidar_type: 1            # triangle
+    device_type: 0           # serial
+    sample_rate: 5
+    abnormal_check_count: 4
+    fixed_resolution: true   # same number of points in every scan (slam_toolbox needs this)
+    reversion: false
+    inverted: true           # true = angles counter-clockwise, which is what ROS expects
+    auto_reconnect: true
+    isSingleChannel: true
+    intensity: false
+    support_motor_dtr: false
+    angle_max: 180.0
+    angle_min: -180.0
+    range_max: 8.0
+    range_min: 0.12
+    frequency: 8.0
+    invalid_range_is_inf: false

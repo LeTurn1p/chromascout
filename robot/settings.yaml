@@ -1,0 +1,85 @@
+# settings.yaml - ALL adjustable settings of the robot in one place.
+# Restart robot.sh after a change. Check the file without starting:  python3 settings.py
+# A setting left out uses its default (see settings.py). slam.yaml (SLAM algorithm) stays separate.
+
+robot:                          # size and calibration of the GoPiGo3
+  wheel_diameter_m: 0.0665
+  track_width_m: 0.115          # distance between the wheels
+  dist_scale: 0.923             # drive 2 m on the page, measure on the floor: real / shown
+  turn_scale: 0.9715            # 5 turns on the spot (used only when the gyro is off)
+  left_wheel_scale: 1.0         # robot curves while driving "straight": correct with these two
+  right_wheel_scale: 1.0
+  max_wheel_dps: 300            # wheel speed limit, degrees per second
+  radius_m: 0.20                # "hitbox": circle round the middle of the wheel axle that the robot needs to
+                                # turn on the spot. Routes keep this far from walls; no turning on the spot
+                                # while something is inside it (the robot backs off / drives clear first)
+
+motors:
+  accel_dps_s: 600              # soft start: 0 -> 300 deg/s in 0.5 s (bigger = livelier, more current)
+  decel_dps_s: 1200             # slowing down / stopping
+  watchdog_s: 0.5               # no drive commands this long = stop
+
+gyro:                           # Grove 6-Axis (LSM6DS3) on the Grove I2C port
+  enabled: true
+  sign: -1.0                    # -1.0 = sensor mounted upside down (turning left must increase heading)
+  scale: 1.0                    # 5-turn test: 1800 / degrees shown
+  bias_start_s: 2.0             # keep the robot still this long after starting
+  lift_tilt_deg: 10.0           # tilted more than this = picked up (motors stop)
+
+lidar:                          # YDLIDAR X4-Pro
+  port: /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+  x_m: 0.02                     # position from the middle of the wheel axle: forward
+  y_m: 0.01                     # left
+  z_m: 0.12                     # up
+  yaw_deg: 0.0                  # rotation: an object straight ahead must be on base_link's x-axis
+
+camera:                         # Camera Module 3 Wide NoIR
+  port: 8080
+  size: [1280, 720]
+  fps: 30
+  jpeg_quality: 70
+  rotate_180: false
+  full_view: true               # true = whole 102 deg view (sensor mode 2304x1296); false = camera picks (may crop)
+  hfov_deg: 102.0               # horizontal view angle; used to place objects on the map
+  hsv_low:  [35, 80, 60]        # colour of the object, OpenCV HSV (hue 0-179). Tune with http://ROBOT-IP:8080/mask.jpg
+  hsv_high: [85, 255, 255]
+  min_area_frac: 0.002          # smallest blob counted as the object, part of the picture (0.002 = 0.2 %)
+  confirm_s: 0.2                # seen / lost this long before it counts
+
+web:
+  port: 5000                    # dashboard (robot_hub.py, always on)
+  internal_port: 5001           # robot's own web node while the robot runs (the hub passes data on)
+  foxglove: false               # true = also start the Foxglove bridge (ws://ROBOT-IP:8765) for ROS debugging
+
+driving:                        # manual driving from the dashboard
+  default_speed: 0.10           # m/s
+  max_speed: 0.25
+  front_stop_m: 0.30            # forward is blocked closer than this (all modes)
+
+auto:                           # Auto explore (mapping)
+  max_speed: 0.15
+  max_turn: 0.35                # rad/s, slow turns keep the map sharp
+  turn_pause_s: 1.0             # stand still before and after every turn on the spot
+  avoid_m: 0.45                 # turn away when something is closer than this ahead
+  style: wander                 # wander = drive ahead until something is in the way, turn, carry on;
+                                #   drives to an unmapped edge only when the map stops growing
+                                # frontier = always drive to the nearest unmapped edge (stops to think at each)
+  wander_stall_s: 20            # wander: map has not grown this long -> go to the nearest unmapped edge
+
+find:                           # Find object
+  stop_distance_m: 0.35         # stop this far in front of the object (lidar)
+  stop_area_frac: 0.17          # ...or when the object fills this part of the picture
+  min_sightings: 3              # an object waypoint counts after this many sightings
+  max_range_m: 4.0              # objects farther than this are not put on the map
+
+low_sensors:                    # sensors low at the front, for obstacles under the lidar
+  ultrasonic_port: ""           # Dexter Grove Ultrasonic Sensor: "AD1" or "AD2", "" = not fitted
+  distance_sensor: true         # Dexter Distance Sensor (VL53L0X) in a Grove I2C port: true / false
+  x_m: 0.08                     # where they sit: forward from the middle of the wheel axle
+  y_m: -0.015                   # left (negative = right)
+  stop_m: 0.35                  # nothing may come closer than this to the sensor when driving forward
+  max_range_m: 0.5              # readings farther than this are ignored (the floor shows up beyond)
+
+maps:                           # recognising a saved map at start-up
+  match_threshold: 0.80
+  verify_threshold: 0.65

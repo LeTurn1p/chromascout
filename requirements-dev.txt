@@ -1,0 +1,7 @@
+# For running the tests and the linter on a PC (no robot needed):
+#   pip install -r requirements-dev.txt && pytest && python3 tests/sim/scenarios.py
+numpy
+pyyaml
+opencv-python-headless
+pytest
+ruff

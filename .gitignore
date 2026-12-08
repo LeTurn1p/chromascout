@@ -1,0 +1,19 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+venv/
+
+# robot data, made on the robot
+robot/maps/
+robot/logs/
+
+# dashboard development
+dashboard/node_modules/
+dashboard/dist/
+
+# editors / OS
+.vscode/
+.idea/
+.DS_Store
