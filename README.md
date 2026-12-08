@@ -25,7 +25,7 @@ Everything runs on the Pi: no laptop or cloud service is needed, just a browser 
 
 ## Hardware
 
-| Part | |
+| Part | Function |
 |---|---|
 | Base | Dexter Industries GoPiGo3 (motors, encoders, battery voltage over SPI) |
 | Computer | Raspberry Pi 5, 8 GB |
@@ -73,7 +73,7 @@ flowchart LR
 
 ## Repository
 
-| | |
+| Folder | Content |
 |---|---|
 | `robot/` | Everything that runs on the robot (copy or clone this repository to the Pi) |
 | `robot/settings.yaml` | All adjustable values in one place, checked at start-up (`python3 robot/settings.py`) |
@@ -83,7 +83,7 @@ flowchart LR
 | `tools/` | Small hardware check tools |
 | `docs/` | Logo and screenshots |
 
-| `robot/` file | Runs | Does |
+| `robot/` File | Runs | Does |
 |---|---|---|
 | `robot_hub.py` | Pi, system Python, service `robot-hub` | Dashboard, robot START / STOP, saved maps while off |
 | `robot.sh` | Pi | Starts the parts below and the container; one log folder per run |
