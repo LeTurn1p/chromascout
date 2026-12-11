@@ -14,6 +14,8 @@ Run with /usr/bin/python3 (system Python, where picamera2 lives).
 """
 import io
 import json
+import os
+import re
 import signal
 import sys
 import threading
@@ -39,11 +41,145 @@ FULL_VIEW_SENSOR = (2304, 1296)       # IMX708 2x2 binned, whole sensor area, up
 # detection
 HSV_LOWER = np.array(_C["hsv_low"])
 HSV_UPPER = np.array(_C["hsv_high"])
+HSV_LOWER2 = np.array(_C["hsv_low2"])
+HSV_UPPER2 = np.array(_C["hsv_high2"])
+TWO_RANGES = bool(HSV_UPPER2.any())   # all zeros in settings = not used
 MIN_AREA_FRAC = float(_C["min_area_frac"])
 CONFIRM_FRAMES = max(1, int(round(_C["confirm_s"] * FPS)))         # frames in a row before found/lost changes
 DETECT_WIDTH = 320                    # colour detection runs on a picture this wide (16x fewer pixels at 1280)
+TEACH_BOX = (float(_C["teach_box"][0]), float(_C["teach_box"][1]))
+BACKPROJ_THRESHOLD = int(_C["backproj_threshold"])
+MATCH_MIN = float(_C["match_min"])
+MATCH_MIN_PX = int(_C["match_min_px"])
+TARGET_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "targets")
+HIST_BINS = [30, 32]                  # hue, saturation (brightness left out: less sensitive to light)
+HIST_RANGES = [0, 180, 0, 256]
+JOIN_KERNEL = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+GREY_BINS = 60 * HIST_BINS[1] // 256  # saturation below ~60 = grey/white/black: same as walls, not searched for
+KEY_BINS = [12, 4]                    # coarse colours for the check "does it have ALL the object's colours?"
+KEY_SHARE = 0.05                      # a colour is one of the object's key colours if it covers 5 % of it
 VIEWER_TIMEOUT_S = 1.0                # JPEGs are made only while someone has asked for one this recently
 # ------------------------------------------
+
+
+# ---------------- taught targets ----------------
+def colour_hist(hsv_roi):
+    """Hue-saturation histogram of a picture area, scaled to 0-255."""
+    hist = cv2.calcHist([hsv_roi], [0, 1], None, HIST_BINS, HIST_RANGES)
+    cv2.normalize(hist, hist, 0, 255, cv2.NORM_MINMAX)
+    return hist
+
+
+def key_colours(hsv_roi):
+    """Share of each coarse colour among the clearly coloured pixels (grey, white and black left out)."""
+    m = cv2.inRange(hsv_roi, (0, 60, 50), (179, 255, 255))
+    hist = cv2.calcHist([hsv_roi], [0, 1], m, KEY_BINS, HIST_RANGES)
+    total = float(hist.sum())
+    return hist / total if total > 0 else hist
+
+
+def colour_match(taught, cand):
+    """0..1: how well the candidate has every key colour of the taught object (1 = all of them, enough of each).
+    A hand of the same pink as a can has the pink but not the can's other colours -> low score.
+    Neighbouring hues count too, so a small change of light does not matter."""
+    score = 1.0
+    n = KEY_BINS[0]
+    for hi, si in np.argwhere(taught >= KEY_SHARE):
+        near = sum(cand[(hi + d) % n, si] for d in (-1, 0, 1))
+        score = min(score, near / taught[hi, si])
+    return min(1.0, float(score))
+
+
+def teach_rect(w, h):
+    """(x, y, w, h) of the teaching box in the middle of a w x h picture."""
+    bw, bh = int(w * TEACH_BOX[0]), int(h * TEACH_BOX[1])
+    return (w - bw) // 2, (h - bh) // 2, bw, bh
+
+
+def small_hsv(frame):
+    """(small HSV copy of the picture, scale): detection and teaching both look at the same small picture."""
+    h, w = frame.shape[:2]
+    scale = w / float(DETECT_WIDTH)
+    small = cv2.resize(frame, (DETECT_WIDTH, max(1, int(round(h / scale)))), interpolation=cv2.INTER_AREA)
+    return cv2.cvtColor(small, cv2.COLOR_BGR2HSV), scale
+
+
+def teach_target(frame):
+    """(search histogram, key colours) of whatever fills the teaching box."""
+    hsv, _ = small_hsv(frame)
+    x, y, bw, bh = teach_rect(hsv.shape[1], hsv.shape[0])
+    roi = hsv[y:y + bh, x:x + bw]
+    return colour_hist(roi), key_colours(roi)
+
+
+def clean_name(name):
+    """Safe file name: letters, digits and _ only (no way out of the targets folder)."""
+    return re.sub(r"[^A-Za-z0-9_]", "_", str(name or "").strip())[:40]
+
+
+class Targets:
+    """Taught objects (targets/<name>.json) and which one is searched for. Shared by the threads."""
+
+    def __init__(self, folder=TARGET_DIR):
+        self.folder = folder
+        self.lock = threading.Lock()
+        self.hists = {}
+        self.active_name = None
+        self.teach_mode = False
+        self.teach_request = None
+        os.makedirs(folder, exist_ok=True)
+        for fn in sorted(os.listdir(folder)):
+            if fn.endswith(".json"):
+                try:
+                    with open(os.path.join(folder, fn)) as f:
+                        d = json.load(f)
+                    self.hists[d["name"]] = (np.array(d["hist"], np.float32).reshape(HIST_BINS),
+                                             np.array(d["keys"], np.float32).reshape(KEY_BINS))
+                except (OSError, ValueError, KeyError) as e:
+                    print("[camera] Skipping target %s: %s" % (fn, e))
+        try:
+            with open(os.path.join(folder, "active.txt")) as f:
+                name = f.read().strip()
+            self.active_name = name if name in self.hists else None
+        except OSError:
+            pass
+
+    def add(self, name, target):
+        hist, keys = target
+        with self.lock:
+            self.hists[name] = target
+            with open(os.path.join(self.folder, name + ".json"), "w") as f:
+                json.dump({"name": name, "hist": hist.flatten().round(2).tolist(),
+                           "keys": keys.flatten().round(4).tolist()}, f)
+        if int((keys >= KEY_SHARE).sum()) < 2:
+            print("[camera] Note: %r has only one clear colour - anything of that colour will match" % name)
+        self.select(name)
+
+    def select(self, name):
+        with self.lock:
+            self.active_name = name if name in self.hists else None
+            with open(os.path.join(self.folder, "active.txt"), "w") as f:
+                f.write(self.active_name or "")
+
+    def delete(self, name):
+        with self.lock:
+            if name in self.hists:
+                del self.hists[name]
+                try:
+                    os.remove(os.path.join(self.folder, name + ".json"))
+                except OSError:
+                    pass
+        if self.active() is None or self.active_name == name:
+            self.select(None)
+
+    def active(self):
+        """(histogram, key colours) of the target searched for, or None (= use the HSV range from settings)."""
+        with self.lock:
+            return self.hists.get(self.active_name)
+
+    def info(self):
+        with self.lock:
+            return {"targets": sorted(self.hists), "active": self.active_name, "teach_mode": self.teach_mode}
 
 
 class FrameBuffer(io.BufferedIOBase):
@@ -134,28 +270,46 @@ def start_camera():
     return cam
 
 
-def find_object(frame, kernel):
-    """Biggest blob of the object colour: (x, y, w, h, area) in full-size pixels, or None.
+def find_object(frame, kernel, target=None, rejects=None):
+    """Biggest blob of the object: (x, y, w, h, area) in full-size pixels, or None.
+    target = taught (histogram, key colours), or None to use the HSV range from settings.
+    rejects (a list) collects (x, y, w, h, score) of candidates the colour check turned down.
     Works on a small copy of the picture: same result for a robot-sized object, a fraction of the work."""
     h, w = frame.shape[:2]
-    scale = w / float(DETECT_WIDTH)
-    small = cv2.resize(frame, (DETECT_WIDTH, max(1, int(round(h / scale)))), interpolation=cv2.INTER_AREA)
-    hsv = cv2.cvtColor(small, cv2.COLOR_BGR2HSV)
-    mask = cv2.inRange(hsv, HSV_LOWER, HSV_UPPER)
+    hsv, scale = small_hsv(frame)
+    if target is None:
+        mask = cv2.inRange(hsv, HSV_LOWER, HSV_UPPER)
+        if TWO_RANGES:
+            mask = cv2.bitwise_or(mask, cv2.inRange(hsv, HSV_LOWER2, HSV_UPPER2))
+    else:
+        search = target[0].copy()
+        search[:, :GREY_BINS] = 0                  # find the object by its real colours only
+        back = cv2.calcBackProject([hsv], [0, 1], search, HIST_RANGES, 1)
+        back = cv2.GaussianBlur(back, (5, 5), 0)
+        _, mask = cv2.threshold(back, BACKPROJ_THRESHOLD, 255, cv2.THRESH_BINARY)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, JOIN_KERNEL)   # text and logos split the object: join it
     mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, kernel)
     mask = cv2.morphologyEx(mask, cv2.MORPH_CLOSE, kernel)
     contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    if not contours:
-        return None, mask
-    best = max(contours, key=cv2.contourArea)
-    area = cv2.contourArea(best) * scale * scale
-    if area <= MIN_AREA_FRAC * w * h:
-        return None, mask
-    x, y, bw, bh = cv2.boundingRect(best)
-    return (int(x * scale), int(y * scale), int(bw * scale), int(bh * scale), area), mask
+    min_area = MIN_AREA_FRAC * w * h
+    best = None
+    for c in sorted(contours, key=cv2.contourArea, reverse=True):
+        area = cv2.contourArea(c) * scale * scale
+        if area <= min_area:
+            break                                   # sorted: the rest are smaller still
+        x, y, bw, bh = cv2.boundingRect(c)
+        if target is not None and bw * bh >= MATCH_MIN_PX:
+            d = colour_match(target[1], key_colours(hsv[y:y + bh, x:x + bw]))
+            if d < MATCH_MIN:
+                if rejects is not None:
+                    rejects.append((int(x * scale), int(y * scale), int(bw * scale), int(bh * scale), round(d, 2)))
+                continue
+        best = (int(x * scale), int(y * scale), int(bw * scale), int(bh * scale), area)
+        break
+    return best, mask
 
 
-def detect_loop(cam, out, mask_out, state, stop):
+def detect_loop(cam, out, mask_out, state, targets, stop):
     kernel = np.ones((3, 3), np.uint8)
     enc = [cv2.IMWRITE_JPEG_QUALITY, JPEG_QUALITY]
     found = False
@@ -164,7 +318,10 @@ def detect_loop(cam, out, mask_out, state, stop):
     while not stop.is_set():
         frame = cam.capture_array("main")          # blocks until the next frame
         h, w = frame.shape[:2]
-        blob, mask = find_object(frame, kernel)
+        if targets.teach_request:
+            teach_now(frame, targets)
+        rejects = []
+        blob, mask = find_object(frame, kernel, targets.active(), rejects)
         detected = blob is not None
 
         # debounce: only flip state after CONFIRM_FRAMES consistent frames
@@ -191,6 +348,14 @@ def detect_loop(cam, out, mask_out, state, stop):
             state.set(found=found, cx=None, cy=None, area=0, area_frac=0.0, offset=None, w=w, h=h)
 
         if show:
+            for rx, ry, rw, rh, d in rejects:                       # turned down by the colour check
+                cv2.rectangle(frame, (rx, ry), (rx + rw, ry + rh), (0, 0, 255), 2)
+                cv2.putText(frame, "%.2f" % d, (rx, max(15, ry - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+            if targets.teach_mode:
+                tx, ty, tw, th = teach_rect(w, h)
+                cv2.rectangle(frame, (tx, ty), (tx + tw, ty + th), (255, 255, 0), 3)
+                cv2.putText(frame, "fill the box with the object", (tx - 60, ty - 12),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
             ok, jpg = cv2.imencode(".jpg", frame, enc)
             if ok:
                 out.write(jpg.tobytes())
@@ -200,7 +365,15 @@ def detect_loop(cam, out, mask_out, state, stop):
                 mask_out.write(mjpg.tobytes())
 
 
-def make_handler(out, mask_out, state):
+def teach_now(frame, targets):
+    """Store the colours inside the teaching box as target targets.teach_request (detection thread only)."""
+    name, targets.teach_request = targets.teach_request, None
+    targets.add(name, teach_target(frame))
+    targets.teach_mode = False
+    print("[camera] Taught target %r" % name, flush=True)
+
+
+def make_handler(out, mask_out, state, targets):
     class Handler(BaseHTTPRequestHandler):
         disable_nagle_algorithm = True     # send each picture at once
 
@@ -212,6 +385,8 @@ def make_handler(out, mask_out, state):
             self.send_header("Content-Type", ctype)
             self.send_header("Cache-Control", "no-store")
             self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+            self.send_header("Access-Control-Allow-Headers", "Content-Type")
             if length is not None:
                 self.send_header("Content-Length", str(length))
             self.end_headers()
@@ -248,11 +423,51 @@ def make_handler(out, mask_out, state):
             elif path == "/mask.jpg":
                 self._snapshot(mask_out)
             elif path == "/status.json":
-                body = json.dumps(state.get()).encode()
-                self._headers("application/json", len(body))
-                self.wfile.write(body)
+                self._json(state.get())
+            elif path == "/targets":
+                self._json(targets.info())
             else:
                 self.send_error(404)
+
+        def _json(self, obj):
+            body = json.dumps(obj).encode()
+            self._headers("application/json", len(body))
+            self.wfile.write(body)
+
+        def do_OPTIONS(self):                       # browser asks before a JSON POST from the dashboard
+            self._headers("text/plain", 0)
+
+        def do_POST(self):
+            path = self.path.split("?")[0]
+            try:
+                n = int(self.headers.get("Content-Length") or 0)
+                body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+            except ValueError:
+                self.send_error(400, "bad JSON")
+                return
+            name = clean_name(body.get("name"))
+            if path == "/teach/start":
+                targets.teach_mode = True
+            elif path == "/teach/cancel":
+                targets.teach_mode = False
+            elif path == "/teach/save":
+                if not name:
+                    self.send_error(400, "name missing")
+                    return
+                targets.teach_mode = True
+                targets.teach_request = name           # the detection thread stores it on the next picture
+                for _ in range(20):
+                    if targets.teach_request is None:
+                        break
+                    time.sleep(0.05)
+            elif path == "/target/select":
+                targets.select(name or None)
+            elif path == "/target/delete":
+                targets.delete(name)
+            else:
+                self.send_error(404)
+                return
+            self._json(targets.info())
 
     return Handler
 
@@ -261,6 +476,7 @@ def main():
     out = FrameBuffer()
     mask_out = FrameBuffer()
     state = State()
+    targets = Targets()
     stop = threading.Event()
 
     try:
@@ -271,9 +487,9 @@ def main():
         print("[camera] Test:    rpicam-hello --list-cameras")
         sys.exit(1)
 
-    threading.Thread(target=detect_loop, args=(cam, out, mask_out, state, stop), daemon=True).start()
+    threading.Thread(target=detect_loop, args=(cam, out, mask_out, state, targets, stop), daemon=True).start()
 
-    server = ThreadingHTTPServer(("0.0.0.0", PORT), make_handler(out, mask_out, state))
+    server = ThreadingHTTPServer(("0.0.0.0", PORT), make_handler(out, mask_out, state, targets))
     server.daemon_threads = True
 
     def on_term(*_):

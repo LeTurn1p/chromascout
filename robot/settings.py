@@ -65,8 +65,14 @@ DEFAULTS = {
         "hfov_deg": 102.0,
         "hsv_low": [35, 80, 60],
         "hsv_high": [85, 255, 255],
+        "hsv_low2": [0, 0, 0],
+        "hsv_high2": [0, 0, 0],      # all zeros = second range off
         "min_area_frac": 0.002,
         "confirm_s": 0.2,
+        "teach_box": [0.12, 0.40],
+        "backproj_threshold": 50,
+        "match_min": 0.4,
+        "match_min_px": 150,
     },
     "web": {
         "port": 5000,

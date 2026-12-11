@@ -72,7 +72,8 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 2000
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetch(apiUrl(path), { cache: "no-store", ...init, signal: ctrl.signal });
+    const url = /^https?:\/\//.test(path) ? path : apiUrl(path); // full URL = another server (the camera)
+    const res = await fetch(url, { cache: "no-store", ...init, signal: ctrl.signal });
     const text = await res.text();
     let body: unknown;
     try {
@@ -97,6 +98,21 @@ async function request<T>(path: string, init: RequestInit = {}, timeoutMs = 2000
 const post = <T = Record<string, unknown>>(path: string, body: unknown, timeoutMs?: number) =>
   // No Content-Type header: web_node.py reads the raw JSON body, and a plain POST avoids a CORS preflight it cannot answer.
   request<T>(path, { method: "POST", body: JSON.stringify(body) }, timeoutMs);
+
+/** camera_stream.py base address, from the camera stream URL (".../stream.mjpg" removed). */
+export const cameraBase = (cam = getCameraUrl()) => cam.replace(/\/stream\.mjpg.*$/, "").replace(/\/+$/, "");
+
+export type TargetInfo = { targets: string[]; active: string | null; teach_mode: boolean };
+
+/** Taught objects on camera_stream.py: teach one, pick which one "find" searches for. */
+export const cameraApi = {
+  targets: () => request<TargetInfo>(`${cameraBase()}/targets`, {}, 1500),
+  teachStart: () => post<TargetInfo>(`${cameraBase()}/teach/start`, {}),
+  teachSave: (name: string) => post<TargetInfo>(`${cameraBase()}/teach/save`, { name }, 4000),
+  teachCancel: () => post<TargetInfo>(`${cameraBase()}/teach/cancel`, {}),
+  select: (name: string | null) => post<TargetInfo>(`${cameraBase()}/target/select`, { name }),
+  remove: (name: string) => post<TargetInfo>(`${cameraBase()}/target/delete`, { name }),
+};
 
 export type HubState = "running" | "starting" | "stopping" | "stopped";
 export type HubStatus = { state: HubState; message: string; error: boolean };

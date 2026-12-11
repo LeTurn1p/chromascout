@@ -12,6 +12,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import LiveTrends from "@/components/robot/LiveTrends";
 import MissionPanel from "@/components/robot/MissionPanel";
+import TargetPanel from "@/components/robot/TargetPanel";
 import { toast } from "sonner";
 import { useRobotState } from "@/hooks/useRobotState";
 import { useDrive } from "@/hooks/useDrive";
@@ -479,6 +480,7 @@ const Index = () => {
                     </div>
                   </div>
                   <InstrumentCluster state={state} live={live} compact />
+                  <TargetPanel />
                   <p className="px-2 text-[11px] text-muted-foreground">
                     <span className="key">B</span> set home · <span className="key">H</span> focus mode ·{" "}
                     <span className="key">F</span> full screen

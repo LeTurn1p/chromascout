@@ -49,3 +49,50 @@ def test_camera_ignores_other_colours():
     frame = np.full((h, w, 3), 40, np.uint8)
     cv2.rectangle(frame, (700, 300), (820, 420), (40, 40, 200), -1)   # red square
     assert cs.find_object(frame, np.ones((3, 3), np.uint8))[0] is None
+
+
+def _can(frame, x, y, w=60, h=150):
+    """Pink 'can' with an orange band and white text stripes (BGR)."""
+    cv2 = pytest.importorskip("cv2")
+    cv2.rectangle(frame, (x, y), (x + w, y + h), (180, 60, 230), -1)
+    cv2.rectangle(frame, (x, y + h // 2), (x + w, y + h // 2 + h // 6), (30, 140, 250), -1)
+    for k in range(3):
+        y0 = y + h // 10 + k * h // 8
+        cv2.rectangle(frame, (x + w // 6, y0), (x + w - w // 6, y0 + max(2, h // 25)), (245, 245, 245), -1)
+
+
+def test_taught_target_is_found_and_plain_colour_is_not(tmp_path):
+    cv2 = pytest.importorskip("cv2")
+    import camera_stream as cs
+    w, h = cs.SIZE
+    k = np.ones((3, 3), np.uint8)
+    # teach: the can fills the teaching box
+    tx, ty, tw, th = cs.teach_rect(w, h)
+    teach = np.full((h, w, 3), 90, np.uint8)
+    _can(teach, tx, ty, tw, th)
+    targets = cs.Targets(str(tmp_path))
+    targets.add("monster", cs.teach_target(teach))
+    assert targets.info()["active"] == "monster"
+    hist = targets.active()
+    # same can somewhere else, smaller
+    frame = np.full((h, w, 3), 90, np.uint8)
+    _can(frame, 200, 250, 70, 175)
+    blob, _ = cs.find_object(frame, k, hist)
+    assert blob is not None and abs(blob[0] + blob[2] / 2 - 235) < 20
+    # a plain patch of the same pink (a "hand") is turned down: it lacks the orange band
+    frame = np.full((h, w, 3), 90, np.uint8)
+    cv2.rectangle(frame, (600, 250), (700, 420), (180, 60, 230), -1)
+    rejects = []
+    assert cs.find_object(frame, k, hist, rejects)[0] is None
+    assert rejects and rejects[0][4] < cs.MATCH_MIN
+    # saved to disk, remembered after a restart, deletable
+    again = cs.Targets(str(tmp_path))
+    assert again.info() == {"targets": ["monster"], "active": "monster", "teach_mode": False}
+    again.delete("monster")
+    assert cs.Targets(str(tmp_path)).info()["targets"] == []
+
+
+def test_target_names_cannot_leave_the_folder():
+    import camera_stream as cs
+    assert cs.clean_name("../../etc/passwd") == "______etc_passwd"
+    assert cs.clean_name("Monster pinkki") == "Monster_pinkki"
