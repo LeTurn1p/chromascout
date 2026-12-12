@@ -34,7 +34,7 @@ DEFAULTS = {
     "motors": {
         "accel_dps_s": 600.0,
         "decel_dps_s": 1200.0,
-        "watchdog_s": 0.5,
+        "watchdog_s": 0.4,
         "float_after_s": 1.5,
     },
     "gyro": {
@@ -107,11 +107,11 @@ DEFAULTS = {
     },
     "low_sensors": {
         "ultrasonic_port": "",
-        "distance_sensor": False,
-        "x_m": 0.10,
-        "y_m": 0.0,
-        "stop_m": 0.15,
-        "max_range_m": 1.2,
+        "distance_sensor": True,
+        "x_m": 0.08,
+        "y_m": -0.015,
+        "stop_m": 0.35,
+        "max_range_m": 0.5,
     },
     "maps": {
         "match_threshold": 0.80,

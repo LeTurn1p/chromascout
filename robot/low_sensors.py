@@ -94,6 +94,20 @@ class LowSensors:
             out[name] = v[0] if (v is not None and now - v[1] < max_age) else None
         return out
 
+    def snapshot(self, max_age=0.5):
+        """({"us": mm or None, "tof": mm or None}, {"us": alive, "tof": alive}) from one read of each sensor."""
+        now = time.time()
+        vals, alive = {}, {}
+        for name, v in (("us", self.us), ("tof", self.tof)):
+            alive[name] = v is not None and now - v[1] < max_age
+            vals[name] = v[0] if alive[name] else None
+        return vals, alive
+
+    def alive(self, max_age=0.5):
+        """{"us": bool, "tof": bool}: the sensor answered lately (also when it saw nothing in range)."""
+        now = time.time()
+        return {name: v is not None and now - v[1] < max_age for name, v in (("us", self.us), ("tof", self.tof))}
+
     def close(self):
         self._stop.set()
 

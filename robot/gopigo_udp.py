@@ -16,6 +16,7 @@ Settings come from settings.yaml (groups "robot", "motors", "gyro", "low_sensors
 Run:  python3 gopigo_udp.py
 """
 import json
+import math
 import signal
 import socket
 import time
@@ -53,6 +54,8 @@ def clamp(v):
     try:
         v = float(v)
     except Exception:
+        return 0.0
+    if not math.isfinite(v):                   # NaN would slip through min/max as full speed
         return 0.0
     return max(-MAX_DPS, min(MAX_DPS, v))
 
@@ -202,9 +205,10 @@ def main():
                 loop_n += 1
                 if loop_n % us_every == 0:
                     low.read_ultrasonic()
-                lv = low.values()
-                if lv["us"] is not None or lv["tof"] is not None:
-                    msg["us"], msg["tof"] = lv["us"], lv["tof"]
+                lv, alive = low.snapshot()
+                for k in ("us", "tof"):            # a working sensor is always sent (None = nothing in range),
+                    if alive[k]:                   # a dead one is left out, so web_node can tell the two apart
+                        msg[k] = lv[k]
                 if (left_deg, right_deg) != last_enc:
                     last_enc, enc_change_t = (left_deg, right_deg), now
                 if gyro is not None:

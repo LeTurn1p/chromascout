@@ -377,6 +377,8 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0]
         try:
             n = int(self.headers.get("Content-Length", "0"))
+            if not 0 <= n <= 65536:                    # the API only takes small JSON objects
+                raise ValueError("bad body size")
             raw = self.rfile.read(n) if n else b""
         except Exception:
             raw = b""
@@ -394,6 +396,8 @@ class Handler(BaseHTTPRequestHandler):
                 try:
                     data = json.loads(raw or b"{}")
                 except Exception:
+                    data = {}
+                if not isinstance(data, dict):
                     data = {}
                 if data.get("action") == "load":
                     err = offline.show(str(data.get("name", "")))

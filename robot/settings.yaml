@@ -17,7 +17,7 @@ robot:                          # size and calibration of the GoPiGo3
 motors:
   accel_dps_s: 600              # soft start: 0 -> 300 deg/s in 0.5 s (bigger = livelier, more current)
   decel_dps_s: 1200             # slowing down / stopping
-  watchdog_s: 0.5               # no drive commands this long = stop
+  watchdog_s: 0.4               # no drive commands this long = stop
 
 gyro:                           # Grove 6-Axis (LSM6DS3) on the Grove I2C port
   enabled: true
