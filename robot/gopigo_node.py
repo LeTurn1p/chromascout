@@ -159,7 +159,8 @@ def main():
         def send_cmd(self):
             # no state from gopigo_udp.py lately (encoders failing, bridge gone): wheel odometry is frozen, so
             # driving on would be blind - stop until it reports again
-            fresh = time.time() - self.cmd_t < CMD_TIMEOUT_S and time.time() - self.last_state_t < STATE_TIMEOUT_S
+            now = time.time()
+            fresh = now - self.cmd_t < CMD_TIMEOUT_S and now - self.last_state_t < STATE_TIMEOUT_S
             v, w = self.cmd if fresh else (0.0, 0.0)
             if v != 0.0 or w != 0.0:
                 left, right = self.drive.wheels(v, w)

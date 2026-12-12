@@ -280,7 +280,7 @@ class Controller:
 
     def set_detect(self, d):
         age = d.get("age_s")
-        if age is None or not isinstance(age, (int, float)) or not math.isfinite(age):
+        if not isinstance(age, (int, float)) or not math.isfinite(age):   # also None
             age = 0.0 if "age_s" not in d else 99.0   # older camera_stream without age_s: trust it as before
         with self.lock:
             self.detect = d
@@ -760,19 +760,7 @@ class Controller:
             mem[tuple(cell)] = now
         for k in [k for k, t in mem.items() if now - t > OBSTACLE_MEMORY_S]:
             del mem[k]
-        # The lidar sees nothing closer than its minimum range (12 cm): remember what it saw close by, so a
-        # table leg that slides into the blind zone is still known when the robot turns.
-        cm = self.close_mem
-        if self.pose is not None and len(self.pts):
-            near = self.pts[(self.pts * self.pts).sum(axis=1) < (CLOSE_MEM_M * 1000.0) ** 2] / 1000.0
-            if len(near):
-                x, y, th = self.pose
-                c, sn = math.cos(th), math.sin(th)
-                for px, py in near.tolist():
-                    cm[(int(math.floor((x + px * c - py * sn) * 20)), int(math.floor((y + px * sn + py * c) * 20)))] = now
-        for k in [k for k, t in cm.items() if now - t > CLOSE_MEMORY_S]:
-            del cm[k]
-        self._remember_low(now)
+        self._remember_low(now)                        # also updates the close lidar memory
         pts = [((k[0] + 0.5) / 10.0, (k[1] + 0.5) / 10.0) for k in mem]
         pts += [((k[0] + 0.5) / 20.0, (k[1] + 0.5) / 20.0) for k in self.low_mem]
         return pts
@@ -798,8 +786,11 @@ class Controller:
                     mem[(int(math.floor(mx * 20)), int(math.floor(my * 20)))] = now
         for k in [k for k, t in mem.items() if now - t > OBSTACLE_MEMORY_S]:
             del mem[k]
-        # The lidar sees nothing closer than its minimum range (12 cm): remember what it saw close by, so a
-        # table leg that slides into the blind zone is still known when the robot turns.
+        self._remember_close(now)
+
+    def _remember_close(self, now):
+        """The lidar sees nothing closer than its minimum range (12 cm): remember what it saw close by, so a
+        table leg that slides into the blind zone is still known when the robot turns."""
         cm = self.close_mem
         if self.pose is not None and len(self.pts):
             near = self.pts[(self.pts * self.pts).sum(axis=1) < (CLOSE_MEM_M * 1000.0) ** 2] / 1000.0
