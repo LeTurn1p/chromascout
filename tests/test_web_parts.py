@@ -1,5 +1,7 @@
 """Map picture (web_node.grid_png), the hub's file server and the camera's colour detection."""
+import json
 import struct
+import time
 import zlib
 
 import numpy as np
@@ -96,3 +98,70 @@ def test_target_names_cannot_leave_the_folder():
     import camera_stream as cs
     assert cs.clean_name("../../etc/passwd") == "______etc_passwd"
     assert cs.clean_name("Monster pinkki") == "Monster_pinkki"
+
+
+def _camera_server(targets, state=None):
+    import threading
+    from http.server import ThreadingHTTPServer
+    import camera_stream as cs
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), cs.make_handler(cs.FrameBuffer(), cs.FrameBuffer(),
+                                                                state or cs.State(), targets))
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    return srv, "http://127.0.0.1:%d" % srv.server_port
+
+
+def _post(url, body):
+    import urllib.request
+    req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST")
+    return json.load(urllib.request.urlopen(req, timeout=5))
+
+
+def test_teach_save_reports_what_was_really_saved(tmp_path):
+    import threading
+    import camera_stream as cs
+    w, h = cs.SIZE
+    frame = np.full((h, w, 3), 90, np.uint8)
+    tx, ty, tw, th = cs.teach_rect(w, h)
+    _can(frame, tx, ty, tw, th)
+    targets = cs.Targets(str(tmp_path))
+    stop = threading.Event()
+
+    def detection():                                  # stands in for detect_loop
+        while not stop.is_set():
+            if targets.teach_request:
+                cs.teach_now(frame, targets)
+            time.sleep(0.02)
+    threading.Thread(target=detection, daemon=True).start()
+    srv, base = _camera_server(targets)
+    try:
+        res = _post(base + "/teach/save", {"name": "pink can"})
+        assert res["taught"] == "pink_can" and "pink_can" in res["targets"] and not res["teach_mode"]
+        stop.set()                                    # no more pictures: nothing can be saved
+        time.sleep(0.05)
+        res = _post(base + "/teach/save", {"name": "other"})
+        assert res["taught"] is None and "other" not in res["targets"]
+    finally:
+        stop.set()
+        srv.shutdown()
+
+
+def test_camera_rejects_bad_post_bodies(tmp_path):
+    import urllib.error
+    import camera_stream as cs
+    srv, base = _camera_server(cs.Targets(str(tmp_path)))
+    try:
+        for body in ([1, 2], "x" * 5000):
+            with pytest.raises(urllib.error.HTTPError) as e:
+                _post(base + "/target/select", body)
+            assert e.value.code == 400
+    finally:
+        srv.shutdown()
+
+
+def test_camera_status_age_grows_when_detection_stops():
+    import camera_stream as cs
+    st = cs.State()
+    assert st.get()["age_s"] is None
+    st.set(found=False)
+    st.t -= 3.0
+    assert st.get()["age_s"] >= 3.0

@@ -95,9 +95,10 @@ const Index = () => {
   const setHome = useCallback(() => {
     robotApi
       .mode("sethome")
-      .then((r) =>
-        toast.success("Home set", { description: typeof r?.msg === "string" ? r.msg : "This spot is now home" }),
-      )
+      .then((r) => {
+        if (r?.ok === false) throw new Error(String(r.error ?? "Rejected by robot"));
+        toast.success("Home set", { description: typeof r?.msg === "string" ? r.msg : "This spot is now home" });
+      })
       .catch((e) => toast.error(`Set home failed: ${(e as Error).message}`));
   }, []);
   useEffect(() => {
@@ -116,8 +117,17 @@ const Index = () => {
     return () => window.removeEventListener("keydown", onKey);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const onEmergency = useCallback(() => {
-    robotApi.mode("manual").catch(() => {});
+  // E-stop: manual mode is what stops AUTO / FIND / HOME / GOTO, so it must get through. Retry, then say so.
+  const onEmergency = useCallback(async () => {
+    for (let i = 0; i < 3; i++) {
+      try {
+        await robotApi.mode("manual");
+        return;
+      } catch {
+        await new Promise((r) => setTimeout(r, 300));
+      }
+    }
+    toast.error("STOP not confirmed", { description: "The robot did not answer - press STOP again" });
   }, []);
   const drive = useDrive({ enabled: live, onEmergency });
   const objCount = useRef<number | null>(null);
@@ -137,8 +147,9 @@ const Index = () => {
 
   // Link-lost lockout: we had a link and lost it. useDrive is already disabled when not live.
   const linkLost = !!state && !live;
+  // Only manual driving is stopped: a short blip (or unlocking the phone) must not cancel a mission.
   useEffect(() => {
-    if (linkLost) drive.emergencyStop();
+    if (linkLost) drive.releaseAll();
   }, [linkLost]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Low battery: warn once per level change (real readings only).
@@ -302,7 +313,10 @@ const Index = () => {
                               onSelect={() =>
                                 robotApi
                                   .mode(m.mode)
-                                  .then(() => toast(m.label))
+                                  .then((r) => {
+                                    if (r?.ok === false) throw new Error(String(r.error ?? "Rejected by robot"));
+                                    toast(m.label);
+                                  })
                                   .catch((e) => toast.error(`${m.label} failed: ${(e as Error).message}`))
                               }
                               className={cn("gap-2", state?.mode === m.mode && "text-primary")}

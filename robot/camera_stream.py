@@ -127,6 +127,7 @@ class Targets:
         self.active_name = None
         self.teach_mode = False
         self.teach_request = None
+        self.last_taught = None      # name stored by the last teach, None if it failed
         os.makedirs(folder, exist_ok=True)
         for fn in sorted(os.listdir(folder)):
             if fn.endswith(".json"):
@@ -169,7 +170,8 @@ class Targets:
                     os.remove(os.path.join(self.folder, name + ".json"))
                 except OSError:
                     pass
-        if self.active() is None or self.active_name == name:
+            gone = self.active_name not in self.hists
+        if gone:
             self.select(None)
 
     def active(self):
@@ -220,14 +222,19 @@ class State:
         self.lock = threading.Lock()
         self.data = {"found": False, "cx": None, "cy": None, "area": 0, "area_frac": 0.0, "offset": None,
                      "w": SIZE[0], "h": SIZE[1]}
+        self.t = 0.0                 # when the detection thread last wrote a result
 
     def set(self, **kw):
         with self.lock:
             self.data.update(kw)
+            self.t = time.time()
 
     def get(self):
+        """Latest result plus age_s: if the detection thread has stopped, the age keeps growing."""
         with self.lock:
-            return dict(self.data)
+            d = dict(self.data)
+            d["age_s"] = round(time.time() - self.t, 2) if self.t else None
+            return d
 
 
 def start_camera():
@@ -316,61 +323,81 @@ def detect_loop(cam, out, mask_out, state, targets, stop):
     streak = 0
 
     while not stop.is_set():
-        frame = cam.capture_array("main")          # blocks until the next frame
-        h, w = frame.shape[:2]
-        if targets.teach_request:
-            teach_now(frame, targets)
-        rejects = []
-        blob, mask = find_object(frame, kernel, targets.active(), rejects)
-        detected = blob is not None
+        try:
+            found, streak = detect_once(cam, out, mask_out, state, targets, kernel, enc, found, streak)
+        except Exception as e:                       # keep detecting; web_node sees the age of the last result
+            print("[detect] Error, carrying on: %r" % e, flush=True)
+            time.sleep(0.2)
 
-        # debounce: only flip state after CONFIRM_FRAMES consistent frames
-        if detected == found:
+
+def detect_once(cam, out, mask_out, state, targets, kernel, enc, found, streak):
+    """One camera frame: detect, debounce, publish, draw. Returns the new (found, streak)."""
+    frame = cam.capture_array("main")          # blocks until the next frame
+    h, w = frame.shape[:2]
+    if targets.teach_request:
+        teach_now(frame, targets)
+    rejects = []
+    blob, mask = find_object(frame, kernel, targets.active(), rejects)
+    detected = blob is not None
+
+    # debounce: only flip state after CONFIRM_FRAMES consistent frames
+    if detected == found:
+        streak = 0
+    else:
+        streak += 1
+        if streak >= CONFIRM_FRAMES:
+            found = detected
             streak = 0
-        else:
-            streak += 1
-            if streak >= CONFIRM_FRAMES:
-                found = detected
-                streak = 0
-                print("[detect] Object FOUND" if found else "[detect] Object lost", flush=True)
+            print("[detect] Object FOUND" if found else "[detect] Object lost", flush=True)
 
-        show = out.wanted()
-        if found and detected:
-            x, y, bw, bh, area = blob
-            cx, cy = x + bw // 2, y + bh // 2
-            offset = round((cx - w / 2) / (w / 2), 2)      # -1 = far left, +1 = far right
-            if show:
-                cv2.rectangle(frame, (x, y), (x + bw, y + bh), (0, 255, 0), 2)
-                cv2.circle(frame, (cx, cy), 5, (0, 0, 255), -1)
-            state.set(found=True, cx=cx, cy=cy, area=int(area), area_frac=round(area / float(w * h), 4),
-                      offset=offset, w=w, h=h)
-        else:
-            state.set(found=found, cx=None, cy=None, area=0, area_frac=0.0, offset=None, w=w, h=h)
-
+    show = out.wanted()
+    if found and detected:
+        x, y, bw, bh, area = blob
+        cx, cy = x + bw // 2, y + bh // 2
+        offset = round((cx - w / 2) / (w / 2), 2)      # -1 = far left, +1 = far right
         if show:
-            for rx, ry, rw, rh, d in rejects:                       # turned down by the colour check
-                cv2.rectangle(frame, (rx, ry), (rx + rw, ry + rh), (0, 0, 255), 2)
-                cv2.putText(frame, "%.2f" % d, (rx, max(15, ry - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
-            if targets.teach_mode:
-                tx, ty, tw, th = teach_rect(w, h)
-                cv2.rectangle(frame, (tx, ty), (tx + tw, ty + th), (255, 255, 0), 3)
-                cv2.putText(frame, "fill the box with the object", (tx - 60, ty - 12),
-                            cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
-            ok, jpg = cv2.imencode(".jpg", frame, enc)
-            if ok:
-                out.write(jpg.tobytes())
-        if mask_out.wanted():
-            ok, mjpg = cv2.imencode(".jpg", mask, enc)
-            if ok:
-                mask_out.write(mjpg.tobytes())
+            cv2.rectangle(frame, (x, y), (x + bw, y + bh), (0, 255, 0), 2)
+            cv2.circle(frame, (cx, cy), 5, (0, 0, 255), -1)
+        state.set(found=True, cx=cx, cy=cy, area=int(area), area_frac=round(area / float(w * h), 4),
+                  offset=offset, w=w, h=h)
+    else:
+        state.set(found=found, cx=None, cy=None, area=0, area_frac=0.0, offset=None, w=w, h=h)
+
+    if show:
+        for rx, ry, rw, rh, d in rejects:                       # turned down by the colour check
+            cv2.rectangle(frame, (rx, ry), (rx + rw, ry + rh), (0, 0, 255), 2)
+            cv2.putText(frame, "%.2f" % d, (rx, max(15, ry - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+        if targets.teach_mode:
+            tx, ty, tw, th = teach_rect(w, h)
+            cv2.rectangle(frame, (tx, ty), (tx + tw, ty + th), (255, 255, 0), 3)
+            cv2.putText(frame, "fill the box with the object", (tx - 60, ty - 12),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 0), 2)
+        ok, jpg = cv2.imencode(".jpg", frame, enc)
+        if ok:
+            out.write(jpg.tobytes())
+    if mask_out.wanted():
+        ok, mjpg = cv2.imencode(".jpg", mask, enc)
+        if ok:
+            mask_out.write(mjpg.tobytes())
+    return found, streak
 
 
 def teach_now(frame, targets):
     """Store the colours inside the teaching box as target targets.teach_request (detection thread only)."""
-    name, targets.teach_request = targets.teach_request, None
-    targets.add(name, teach_target(frame))
-    targets.teach_mode = False
-    print("[camera] Taught target %r" % name, flush=True)
+    with targets.lock:
+        name = targets.teach_request
+    try:
+        targets.add(name, teach_target(frame))
+        ok = True
+        print("[camera] Taught target %r" % name, flush=True)
+    except Exception as e:
+        ok = False
+        print("[camera] Teaching %r failed: %r" % (name, e), flush=True)
+    with targets.lock:
+        if targets.teach_request == name:         # a newer save may have come in meanwhile: leave that one
+            targets.teach_request = None
+            targets.teach_mode = False
+            targets.last_taught = name if ok else None
 
 
 def make_handler(out, mask_out, state, targets):
@@ -441,25 +468,43 @@ def make_handler(out, mask_out, state, targets):
             path = self.path.split("?")[0]
             try:
                 n = int(self.headers.get("Content-Length") or 0)
+                if not 0 <= n <= 4096:
+                    raise ValueError("body too large")
                 body = json.loads(self.rfile.read(n) or b"{}") if n else {}
+                if not isinstance(body, dict):
+                    raise ValueError("JSON object expected")
             except ValueError:
                 self.send_error(400, "bad JSON")
                 return
             name = clean_name(body.get("name"))
+            extra = {}
             if path == "/teach/start":
-                targets.teach_mode = True
+                with targets.lock:
+                    targets.teach_mode = True
             elif path == "/teach/cancel":
-                targets.teach_mode = False
+                with targets.lock:
+                    targets.teach_mode = False
+                    targets.teach_request = None
             elif path == "/teach/save":
                 if not name:
                     self.send_error(400, "name missing")
                     return
-                targets.teach_mode = True
-                targets.teach_request = name           # the detection thread stores it on the next picture
-                for _ in range(20):
-                    if targets.teach_request is None:
+                with targets.lock:
+                    targets.teach_mode = True
+                    targets.last_taught = None
+                    targets.teach_request = name       # the detection thread stores it on the next picture
+                done = False
+                for _ in range(40):                    # up to 2 s
+                    with targets.lock:
+                        done = targets.teach_request != name
+                    if done:
                         break
                     time.sleep(0.05)
+                with targets.lock:
+                    taught = targets.last_taught if done else None
+                    if not done:
+                        targets.teach_request = None   # no picture came: do not save it later by surprise
+                extra = {"taught": taught}             # the saved name, or None = nothing was saved
             elif path == "/target/select":
                 targets.select(name or None)
             elif path == "/target/delete":
@@ -467,7 +512,7 @@ def make_handler(out, mask_out, state, targets):
             else:
                 self.send_error(404)
                 return
-            self._json(targets.info())
+            self._json(dict(targets.info(), **extra))
 
     return Handler
 

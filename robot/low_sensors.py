@@ -94,6 +94,11 @@ class LowSensors:
             out[name] = v[0] if (v is not None and now - v[1] < max_age) else None
         return out
 
+    def alive(self, max_age=0.5):
+        """{"us": bool, "tof": bool}: the sensor answered lately (also when it saw nothing in range)."""
+        now = time.time()
+        return {name: v is not None and now - v[1] < max_age for name, v in (("us", self.us), ("tof", self.tof))}
+
     def close(self):
         self._stop.set()
 

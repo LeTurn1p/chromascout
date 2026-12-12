@@ -102,7 +102,8 @@ const post = <T = Record<string, unknown>>(path: string, body: unknown, timeoutM
 /** camera_stream.py base address, from the camera stream URL (".../stream.mjpg" removed). */
 export const cameraBase = (cam = getCameraUrl()) => cam.replace(/\/stream\.mjpg.*$/, "").replace(/\/+$/, "");
 
-export type TargetInfo = { targets: string[]; active: string | null; teach_mode: boolean };
+/** taught: only in the answer to teachSave - the saved (cleaned) name, or null if nothing was saved. */
+export type TargetInfo = { targets: string[]; active: string | null; teach_mode: boolean; taught?: string | null };
 
 /** Taught objects on camera_stream.py: teach one, pick which one "find" searches for. */
 export const cameraApi = {

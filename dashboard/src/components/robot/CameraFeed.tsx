@@ -25,6 +25,34 @@ export default function CameraFeed({
     }, 4000);
     return () => clearTimeout(t);
   }, [err, url]);
+  // A stream that stops sending (camera restarted) does not always fire onError: ask the camera itself
+  // every 2 s and reload the stream when it comes back, so an old frame is never shown as live.
+  useEffect(() => {
+    if (!url || !/\/stream\.mjpg/.test(url)) return;
+    const status = url.replace(/\/stream\.mjpg.*$/, "/status.json");
+    let down = false;
+    const check = () => {
+      if (document.hidden) return;
+      const ctrl = new AbortController();
+      const t = setTimeout(() => ctrl.abort(), 1500);
+      fetch(status, { cache: "no-store", signal: ctrl.signal })
+        .then((r) => {
+          if (!r.ok) throw new Error();
+          if (down) {
+            down = false;
+            setErr(false);
+            setNonce((n) => n + 1);
+          }
+        })
+        .catch(() => {
+          down = true;
+          setErr(true);
+        })
+        .finally(() => clearTimeout(t));
+    };
+    const id = setInterval(check, 2000);
+    return () => clearInterval(id);
+  }, [url]);
   const ok = !!url && !err;
   return (
     <div className={cn("relative overflow-hidden rounded-2xl border bg-background", className)}>

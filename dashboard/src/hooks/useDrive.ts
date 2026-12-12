@@ -55,6 +55,8 @@ export function useDrive(opts: { enabled: boolean; onEmergency: () => void }) {
         const next = pending.current;
         pending.current = null;
         if (next && current() === next) sendMove(next);
+        // released while this move was on its way: it may reach the robot after the STOP, so stop again
+        else if (current() === null) robotApi.cmd("stop").catch(() => {});
       });
   }, []);
 
