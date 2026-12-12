@@ -90,6 +90,7 @@ BODY_REAR, BODY_FRONT, BODY_HALF_W = -0.17, 0.11, 0.10   # robot body round the 
 CLOSE_MEM_M = 0.30                           # lidar points this close are remembered...
 CLOSE_MEMORY_S = 20.0                        # ...for this long (they may slip under the 12 cm minimum range)
 ODOM_FRESH_S = 0.6                           # autonomous modes stop when odometry is older than this
+ESCAPE_PAUSE_S = 2.0                         # ...wait this long, then try again the other way first
 ESCAPE_MAX_S = 8.0                           # give up making room after this long (blocked)
 ESCAPE_ARC_M = 0.45                          # arc radius when moving away from a wall at the side
 LOOK_DRIVE_M = 0.6           # place recognition look-around: drive this far between scans
@@ -177,6 +178,8 @@ class Controller:
         self.close_mem = {}       # 5 cm cell -> time the lidar last saw something very close (map frame)
         self.escaping = False     # backing off / driving clear before a turn on the spot
         self.escape_t = 0.0
+        self.escape_pause_until = 0.0
+        self.escape_flip = False
         self._explore_reset()
         self._find_reset()
 
@@ -200,19 +203,23 @@ class Controller:
             self.action = action
             self.action_t = time.time()
 
-    def set_mode(self, mode):
+    def set_mode(self, mode, gen=None):
+        """gen: only switch if no user command came in since user_gen was gen (map actions use this).
+        Returns False when refused (sethome without a position, return without a trail, or a stale gen)."""
         with self.lock:
+            if gen is not None and gen != self.user_gen:
+                return False
             if mode == "sethome":
                 if self.pose is None:
                     self.msg = "No position yet - cannot set the start point"
-                else:
-                    self.crumbs = [(self.pose[0], self.pose[1])]
-                    self.start_th = self.pose[2]
-                    self.msg = "Start point set here"
-                return
+                    return False
+                self.crumbs = [(self.pose[0], self.pose[1])]
+                self.start_th = self.pose[2]
+                self.msg = "Start point set here"
+                return True
             if mode == "home" and (self.pose is None or not self.crumbs):
                 self.msg = "No position yet - cannot return"
-                return
+                return False
             if mode not in ("auto", "home", "find"):
                 mode = "manual"
             if self.mode == "load":
@@ -231,6 +238,7 @@ class Controller:
             self.last_kind = "stop"
             self.pause_until = 0.0
             self.action = "stop"
+            return True
 
     def _find_reset(self):
         self.find_phase = "search"     # search | approach | look
@@ -345,8 +353,10 @@ class Controller:
     def update_pose(self, x, y, th, src):
         """Robot pose, 10 times a second. Saves the trail that 'return to start' follows backwards."""
         with self.lock:
-            if src != self.pose_src:                  # map <-> odom: old trail is in another frame
+            if src != self.pose_src:                  # map <-> odom: old trail and memories are in another frame
                 self.crumbs = []
+                self.low_mem.clear()
+                self.close_mem.clear()
                 self.pose_src = src
             self.pose = (x, y, th)
             self.pose_t = time.time()
@@ -366,9 +376,12 @@ class Controller:
                     return
             self.crumbs.append((x, y))
 
-    def start_load(self, direction, distance):
-        """Short straight drive used when a saved map is loaded."""
+    def start_load(self, direction, distance, gen=None):
+        """Short straight drive used when a saved map is loaded. Refused (False) if the user acted since gen."""
         with self.lock:
+            if gen is not None and gen != self.user_gen:
+                self.load_result = "aborted"
+                return False
             self.mode = "load"
             self.load_dir = direction
             self.load_move = distance
@@ -442,6 +455,19 @@ class Controller:
                 best = d
         return best
 
+    def _low_block(self, now=None):
+        """The low reading that should stop the robot: like _low_front, but None when the lidar sees the same
+        thing (a wall at the edge of the sensor's 25 degree cone). Then the lidar's own, closer stopping rule
+        applies, and the planners - which keep to the lidar rule - are not stopped short of a free path."""
+        low = self._low_front(now)
+        if low is None or not len(self.pts):
+            return low
+        dx = self.pts[:, 0] / 1000.0 - LOW_X
+        dy = self.pts[:, 1] / 1000.0 - LOW_Y
+        d = np.hypot(dx, dy)
+        in_cone = (dx > 0) & (np.abs(np.arctan2(dy, dx)) < math.radians(15.0)) & (np.abs(d - low) < 0.08)
+        return None if in_cone.any() else low
+
     def _near_pts(self):
         """Lidar points + remembered low obstacles near the robot: robot frame, mm, numpy (N, 2)."""
         low = self._low_points()
@@ -485,7 +511,9 @@ class Controller:
             self.escaping = False
             return v, w
         push = -sum(px / math.hypot(px, py) for px, py in inside)       # >0: obstacles behind -> go forward
-        can_fwd = self._clear_ahead()
+        low = self._low_block()
+        can_fwd = (self._clear_ahead() and (self.front is None or self.front >= FRONT_STOP_M)   # same rules as
+                   and (low is None or low >= LOW_STOP_M))                                    # the final gates
         can_back = self.rear is None or self.rear > ROBOT_RADIUS_M + 0.03
         if push > 0.3:
             order = (1, -1)
@@ -495,11 +523,20 @@ class Controller:
             order = (1, -1) if (self.front or 9.0) >= (self.rear or 9.0) else (-1, 1)
         side = -sum(py / math.hypot(px, py) for px, py in inside)       # >0: obstacles on the right
         now = time.time()
-        if not self.escaping:
-            self.escape_t = now
-        elif now - self.escape_t > ESCAPE_MAX_S:                       # not getting anywhere: stop and say so
+        if now < self.escape_pause_until:                              # gave up a moment ago: wait, then retry
             self.blocked = True
             return 0.0, 0.0
+        if not self.escaping:
+            self.escape_t = now
+        elif now - self.escape_t > ESCAPE_MAX_S:                       # not getting anywhere: pause, say so
+            self.escaping = False
+            self.escape_flip = not self.escape_flip                    # next time start with the other way
+            self.escape_pause_until = now + ESCAPE_PAUSE_S
+            self.msg = "Too close to turn and cannot make room - trying again"
+            self.blocked = True
+            return 0.0, 0.0
+        if self.escape_flip:
+            order = order[::-1]
         for d in order:
             if (d > 0 and can_fwd and push > -0.3) or (d < 0 and can_back and push < 0.3):
                 self.escaping = True
@@ -533,13 +570,15 @@ class Controller:
                 v, w = self._hitbox(v, w)
         if v > 0:
             with self.lock:
-                low = self._low_front()
-                if low is not None and low < LOW_STOP_M:
+                low = self._low_block()
+                gated = ((low is not None and low < LOW_STOP_M)
+                         or (self.front is not None and self.front < FRONT_STOP_M))   # last rules for every mode
+                if gated:
                     self.blocked = True
                     v = 0.0
-                if self.front is not None and self.front < FRONT_STOP_M:   # one last lidar rule for every mode
-                    self.blocked = True
-                    v = 0.0
+                    # what is left is a turn on the spot: not with something inside the turning circle
+                    if w and self.mode != "manual" and self._inside_hitbox():
+                        w = 0.0
         return v, w
 
     def _velocity(self):
@@ -550,9 +589,11 @@ class Controller:
                 return 0.0, 0.0
             lidar_alive = now - self.scan_t < 1.0
             front = self.front if lidar_alive else None
-            low = self._low_front(now)
+            low = self._low_block(now)
             if low is not None:                       # something low that the lidar may not see
                 lf = LOW_X + low                      # (distance from the middle of the robot, like front)
+                if low < LOW_STOP_M:                  # the final gate stops forward here: tell the modes so
+                    lf = min(lf, FRONT_STOP_M - 0.01)
                 front = lf if front is None else min(front, lf)
             s = self.speed
             self.blocked = False
@@ -598,11 +639,15 @@ class Controller:
                 return 0.0, -t
             return 0.0, 0.0
 
-    def start_look360(self):
+    def start_look360(self, gen=None):
         """Short look-around for place recognition: scan here, drive ~60 cm towards the most open direction,
         scan, turn 90 degrees to the roomier side, drive ~60 cm, scan. Moving shows the room from several
-        spots (behind furniture, other corners). Frames end up in self.look_frames, look_done = True."""
+        spots (behind furniture, other corners). Frames end up in self.look_frames, look_done = True.
+        Refused (False) if the user acted since gen."""
         with self.lock:
+            if gen is not None and gen != self.user_gen:
+                self.look_done = True
+                return False
             self.mode = "look360"
             self.action = "stop"
             self.look_frames = []
@@ -736,8 +781,8 @@ class Controller:
 
     def _clear_ahead(self):
         """Nothing in a strip as wide as the robot, up to the stopping distance, straight ahead."""
-        low = self._low_front()
-        if low is not None and LOW_X + low < FRONT_STOP_M + 0.05:
+        low = self._low_block()
+        if low is not None and (low < LOW_STOP_M or LOW_X + low < FRONT_STOP_M + 0.05):
             return False
         p = self._near_pts()
         lim_x = (FRONT_STOP_M + 0.05) * 1000.0
@@ -770,11 +815,8 @@ class Controller:
         assumed to be 30 cm deep (otherwise a route could cut behind the box, which the lidar cannot see)."""
         mem = self.low_mem
         low = self._low_front(now)
-        if self.pose is not None and low is not None and low < 0.8:
-            dx = self.pts[:, 0] - (LOW_X + low) * 1000.0
-            dy = self.pts[:, 1] - LOW_Y * 1000.0
-            if (dx * dx + dy * dy < 120.0 ** 2).any():  # the lidar sees it too (a wall, a door frame): nothing new
-                low = None
+        if self.pose is not None and low is not None and low < 0.8 and self._low_block(now) is None:
+            low = None                                 # the lidar sees it too (a wall, a door frame): nothing new
         if self.pose is not None and low is not None and low < 0.8:
             x, y, th = self.pose
             c, sn = math.cos(th), math.sin(th)
@@ -1230,6 +1272,7 @@ class MapManager:
         self.ctl, self.dir, self.ros, self.pr = ctl, maps_dir, ros, pr
         self.busy = False
         self.busy_lock = threading.Lock()
+        self.gen = None
         self.cache = {}
         os.makedirs(self.dir, exist_ok=True)
         self._refresh_list()
@@ -1287,6 +1330,8 @@ class MapManager:
             if self.busy:
                 return False
             self.busy = True
+            with self.ctl.lock:
+                self.gen = self.ctl.user_gen           # any user command after this cancels the driving steps
         self._set(busy=True)
 
         def run():
@@ -1314,12 +1359,11 @@ class MapManager:
     def request_auto(self, mode="auto"):
         with self.ctl.lock:
             rec, cur = self.ctl.map_info["recognized"], self.ctl.map_info["current"]
-            gen = self.ctl.user_gen
         near_miss = getattr(self, "last_fail", None)
 
         def cancelled():                               # STOP, another mode, driving or a pick-up since we started
             with self.ctl.lock:
-                return self.ctl.user_gen != gen or self.ctl.load_result == "aborted"
+                return self.ctl.user_gen != self.gen or self.ctl.load_result == "aborted"
 
         if not rec and not cur and not self.busy and near_miss and (
                 near_miss.get("ambiguous") or near_miss.get("score", 0) >= 0.65):
@@ -1328,14 +1372,14 @@ class MapManager:
                 if r and not cancelled():
                     self._load(r["name"], r)
                 if not cancelled():
-                    self.ctl.set_mode(m)
+                    self.ctl.set_mode(m, self.gen)     # checked again under the lock: a STOP just now wins
             self._thread(look_then, mode)
             return
         if rec and not cur and not self.busy:
             def load_then_auto(name):
                 self._load(name)
                 if not cancelled():
-                    self.ctl.set_mode(mode)
+                    self.ctl.set_mode(mode, self.gen)
             self._thread(load_then_auto, rec["name"])
         elif not self.busy:
             self.ctl.set_mode(mode)
@@ -1428,7 +1472,8 @@ class MapManager:
         """Turn round on the spot, scanning at every stop. Returns (px, py, to_now) where px/py are all scans
         combined in the robot frame of the first stop, and to_now(x, y, th) moves a pose found for that first
         stop to where the robot is now. None if it did not work."""
-        self.ctl.start_look360()
+        if self.ctl.start_look360(self.gen) is False:
+            return None
         t0 = time.time()
         while time.time() - t0 < 70:
             with self.ctl.lock:
@@ -1536,7 +1581,7 @@ class MapManager:
             self._set(status="Loading failed: slam_toolbox did not answer.")
             return False
         time.sleep(0.8)
-        self.ctl.start_load(direction, adv + 0.03)
+        self.ctl.start_load(direction, adv + 0.03, self.gen)
         t0 = time.time()
         while True:
             with self.ctl.lock:
@@ -1709,17 +1754,21 @@ def make_handler(ctl, maps=None):
                 ctl.user_interrupt()
                 if maps is not None and mode in ("auto", "find"):
                     maps.request_auto(mode)       # loads a recognised map first (with its waypoints), then starts
+                    ok = True
                 else:
-                    ctl.set_mode(mode)
+                    ok = ctl.set_mode(mode)
+                    with ctl.lock:
+                        reason = ctl.msg
                 time.sleep(0.05)
                 with ctl.lock:
                     msg, now_mode = ctl.msg, ctl.mode
-                if mode == "sethome" and msg.startswith("No position"):
-                    return self._json({"ok": False, "error": msg})
+                if not ok:
+                    return self._json({"ok": False, "error": reason or "Not possible right now"})
                 if mode in ("home", "manual") and now_mode != mode:
                     return self._json({"ok": False, "error": msg or "Not possible right now"})
                 return self._json({"ok": True, "msg": msg or "Mode: %s" % now_mode})
             elif path == "/api/map":
+                ctl.user_interrupt()
                 if maps is None:
                     return self._json({"ok": False, "error": "Map saving is not available"})
                 if maps.busy:

@@ -205,7 +205,7 @@ def main():
                 loop_n += 1
                 if loop_n % us_every == 0:
                     low.read_ultrasonic()
-                lv, alive = low.values(), low.alive()
+                lv, alive = low.snapshot()
                 for k in ("us", "tof"):            # a working sensor is always sent (None = nothing in range),
                     if alive[k]:                   # a dead one is left out, so web_node can tell the two apart
                         msg[k] = lv[k]

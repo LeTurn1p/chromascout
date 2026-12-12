@@ -121,11 +121,12 @@ const Index = () => {
   const onEmergency = useCallback(async () => {
     for (let i = 0; i < 3; i++) {
       try {
-        await robotApi.mode("manual");
-        return;
+        const r = await robotApi.mode("manual");
+        if (r?.ok !== false) return;
       } catch {
-        await new Promise((r) => setTimeout(r, 300));
+        /* network error: try again */
       }
+      await new Promise((r) => setTimeout(r, 300));
     }
     toast.error("STOP not confirmed", { description: "The robot did not answer - press STOP again" });
   }, []);

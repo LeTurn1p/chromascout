@@ -36,8 +36,10 @@ export default function CameraFeed({
       const ctrl = new AbortController();
       const t = setTimeout(() => ctrl.abort(), 1500);
       fetch(status, { cache: "no-store", signal: ctrl.signal })
-        .then((r) => {
+        .then(async (r) => {
           if (!r.ok) throw new Error();
+          const st = (await r.json()) as { age_s?: number | null };
+          if (typeof st.age_s === "number" && st.age_s > 3) throw new Error(); // answering, but no new pictures
           if (down) {
             down = false;
             setErr(false);

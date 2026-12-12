@@ -157,3 +157,28 @@ def test_close_point_is_remembered_when_it_slips_under_the_lidar_minimum_range()
     ctl.velocity()                             # one control step stores what is close
     ctl.on_scan(-math.pi, 2 * math.pi / 360, np.zeros(360), 0.12, 8.0)   # now it is too close: no reading
     assert ctl._inside_hitbox()
+
+
+def test_map_steps_are_refused_after_a_user_command():
+    ctl = wn.Controller()
+    gen = ctl.user_gen
+    ctl.user_interrupt()                       # e.g. STOP while a map action was getting ready
+    assert ctl.start_look360(gen) is False and ctl.mode == "manual"
+    assert ctl.start_load(1, 0.2, gen) is False and ctl.mode == "manual"
+    assert ctl.set_mode("auto", gen) is False and ctl.mode == "manual"
+    assert ctl.set_mode("auto", ctl.user_gen) is True and ctl.mode == "auto"
+
+
+def test_no_turn_on_the_spot_when_the_forward_escape_is_gated():
+    # something inside the turning circle at the rear-right, something ahead in the lidar cone
+    ctl = controller([(-0.12, -0.14), (0.24, 0.125)])
+    ctl.set_mode("auto")
+    ctl.odom_t = time.time()
+    ctl._velocity = lambda: (0.0, 0.5)         # the mode wants to turn on the spot
+    v, w = ctl.velocity()
+    assert not (v == 0.0 and w != 0.0)
+
+
+def test_set_home_without_a_position_is_refused():
+    ctl = wn.Controller()
+    assert ctl.set_mode("sethome") is False

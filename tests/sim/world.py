@@ -155,7 +155,7 @@ def feed_scan(ctl, world):
     ctl.on_scan(-math.pi, 2 * math.pi / len(ranges), np.where(np.isinf(ranges), 0.0, ranges), 0.12, 6.0)
 
 
-def run(ctl, world, steps, dt=0.1, on_tick=None, stop_when=None, static_map=False, tof=False):
+def run(ctl, world, steps, dt=0.1, on_tick=None, stop_when=None, static_map=False, tof=True):
     """Drive for up to `steps` ticks of `dt`. Returns (ticks, collisions)."""
     import time
     collisions = 0

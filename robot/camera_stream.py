@@ -386,6 +386,8 @@ def teach_now(frame, targets):
     """Store the colours inside the teaching box as target targets.teach_request (detection thread only)."""
     with targets.lock:
         name = targets.teach_request
+    if not name:                                   # cancelled just now
+        return
     try:
         targets.add(name, teach_target(frame))
         ok = True
