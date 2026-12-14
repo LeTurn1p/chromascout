@@ -39,6 +39,7 @@ export default function MapCanvas({ state, fresh, baseUrl, minimap = false, roun
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const imgRef = useRef<CanvasImageSource | null>(null);
   const loadedVer = useRef<string | null>(null);
+  const [retry, setRetry] = useState(0);
   const [imgReady, setImgReady] = useState(false);
   const [imgError, setImgError] = useState(false);
   const size = useRef({ w: 0, h: 0 });
@@ -61,9 +62,11 @@ export default function MapCanvas({ state, fresh, baseUrl, minimap = false, roun
   const meta = state?.mapMeta ?? null;
   const verKey = meta ? `${baseUrl}|${meta.ver}` : null;
 
-  // Reload map.png only when map_meta.ver changes. Keep the old image until the new one decodes.
+  // Load map.png once per map_meta.ver (not on every poll). Keep the old image until the new one decodes.
   useEffect(() => {
-    if (!verKey || !meta || verKey === loadedVer.current) return;
+    if (!verKey || verKey === loadedVer.current) return;
+    const ver = verKey.slice(verKey.lastIndexOf("|") + 1);
+    let retryTimer: number | undefined;
     const img = new Image();
     img.crossOrigin = "anonymous";
     img.onload = () => {
@@ -96,9 +99,14 @@ export default function MapCanvas({ state, fresh, baseUrl, minimap = false, roun
     };
     img.onerror = () => {
       setImgError(true);
+      retryTimer = window.setTimeout(() => setRetry((n) => n + 1), 2000); // try again in a moment, not every poll
     };
-    img.src = robotApi.mapPngUrl(meta.ver);
-  }, [verKey, meta]);
+    img.src = robotApi.mapPngUrl(ver);
+    return () => {
+      img.onload = img.onerror = null;                // a newer version or unmount: drop this load
+      clearTimeout(retryTimer);
+    };
+  }, [verKey, retry]);
 
   useEffect(() => {
     imgRef.current = null;

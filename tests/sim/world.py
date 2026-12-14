@@ -79,7 +79,9 @@ class World:
         if self.obj is not None:
             hit |= np.hypot(xs - self.obj[0], ys - self.obj[1]) < 0.08
         first = np.where(hit.any(1), hit.argmax(1), -1)
-        ranges = np.where(first >= 0, self.steps[np.maximum(first, 0)], np.inf)
+        ranges = np.where(first > 0, self.steps[np.maximum(first, 0)], np.inf)
+        ranges = np.where(first == 0, 0.0, ranges)            # inside the 12 cm minimum range: no reading, as real
+
         return ranges, r, c, first
 
     def update_map(self, r, c, first):
@@ -150,10 +152,10 @@ def new_controller(world, mapped=False):
 
 def feed_scan(ctl, world):
     ranges = world.scan()[0]
-    ctl.on_scan(-math.pi, 2 * math.pi / len(ranges), np.where(np.isinf(ranges), 0.0, ranges), 0.05, 6.0)
+    ctl.on_scan(-math.pi, 2 * math.pi / len(ranges), np.where(np.isinf(ranges), 0.0, ranges), 0.12, 6.0)
 
 
-def run(ctl, world, steps, dt=0.1, on_tick=None, stop_when=None, static_map=False, tof=False):
+def run(ctl, world, steps, dt=0.1, on_tick=None, stop_when=None, static_map=False, tof=True):
     """Drive for up to `steps` ticks of `dt`. Returns (ticks, collisions)."""
     import time
     collisions = 0
@@ -163,7 +165,7 @@ def run(ctl, world, steps, dt=0.1, on_tick=None, stop_when=None, static_map=Fals
         if k % 5 == 0 and not static_map:
             world.update_map(r, c, first)
             ctl.grid = world.grid()
-        ctl.on_scan(-math.pi, 2 * math.pi / len(ranges), np.where(np.isinf(ranges), 0.0, ranges), 0.05, 6.0)
+        ctl.on_scan(-math.pi, 2 * math.pi / len(ranges), np.where(np.isinf(ranges), 0.0, ranges), 0.12, 6.0)
         ctl.update_pose(world.x, world.y, world.th, "map")
         with ctl.lock:
             ctl.odom_t = FakeTime.t

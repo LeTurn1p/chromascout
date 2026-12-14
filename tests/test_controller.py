@@ -1,5 +1,6 @@
 """Safety rules of the robot's brain (web_node.Controller), without ROS or hardware."""
 import math
+import time
 
 import numpy as np
 import pytest
@@ -100,3 +101,84 @@ def test_state_is_json_ready():
     ctl = controller([(1.0, 0.0)])
     st = json.loads(json.dumps(ctl.state()))
     assert st["mode"] == "manual" and len(st["pts"]) == 1
+
+
+def _waiting_maps(tmp_path, on_recognize):
+    """MapManager whose last attempt 'nearly' recognised the place, so AUTO first looks around."""
+    ctl = wn.Controller()
+    maps = wn.MapManager(ctl, str(tmp_path), ros=None, pr=None)
+    maps.last_fail = {"score": 0.7, "ambiguous": False}
+    loads = []
+    maps._recognize = lambda only=None, turn=False: on_recognize(ctl)
+    maps._load = lambda name, known=None: loads.append(name)
+    return ctl, maps, loads
+
+
+def _wait_idle(maps):
+    for _ in range(200):
+        if not maps.busy:
+            return
+        time.sleep(0.01)
+    raise AssertionError("map thread did not finish")
+
+
+def test_stop_during_look_around_does_not_start_auto(tmp_path):
+    def user_presses_stop(ctl):            # STOP arrives while the robot looks around
+        ctl.user_interrupt()
+        ctl.set_mode("manual")
+        return {"name": "room", "score": 0.9}
+    ctl, maps, loads = _waiting_maps(tmp_path, user_presses_stop)
+    maps.request_auto("auto")
+    _wait_idle(maps)
+    assert ctl.mode == "manual" and loads == []
+    assert "error" not in str(ctl.map_info.get("status", "")).lower()
+
+
+def test_picked_up_during_look_around_does_not_start_auto(tmp_path):
+    def picked_up(ctl):
+        ctl.set_lifted(True)
+        ctl.set_lifted(False)
+        return None
+    ctl, maps, _ = _waiting_maps(tmp_path, picked_up)
+    maps.request_auto("auto")
+    _wait_idle(maps)
+    assert ctl.mode == "manual"
+
+
+def test_look_around_without_interruption_starts_auto(tmp_path):
+    ctl, maps, loads = _waiting_maps(tmp_path, lambda ctl: {"name": "room", "score": 0.9})
+    maps.request_auto("auto")
+    _wait_idle(maps)
+    assert ctl.mode == "auto" and loads == ["room"]
+
+
+def test_close_point_is_remembered_when_it_slips_under_the_lidar_minimum_range():
+    ctl = controller([(0.0, 0.15)])            # a table leg beside the robot
+    ctl.velocity()                             # one control step stores what is close
+    ctl.on_scan(-math.pi, 2 * math.pi / 360, np.zeros(360), 0.12, 8.0)   # now it is too close: no reading
+    assert ctl._inside_hitbox()
+
+
+def test_map_steps_are_refused_after_a_user_command():
+    ctl = wn.Controller()
+    gen = ctl.user_gen
+    ctl.user_interrupt()                       # e.g. STOP while a map action was getting ready
+    assert ctl.start_look360(gen) is False and ctl.mode == "manual"
+    assert ctl.start_load(1, 0.2, gen) is False and ctl.mode == "manual"
+    assert ctl.set_mode("auto", gen) is False and ctl.mode == "manual"
+    assert ctl.set_mode("auto", ctl.user_gen) is True and ctl.mode == "auto"
+
+
+def test_no_turn_on_the_spot_when_the_forward_escape_is_gated():
+    # something inside the turning circle at the rear-right, something ahead in the lidar cone
+    ctl = controller([(-0.12, -0.14), (0.24, 0.125)])
+    ctl.set_mode("auto")
+    ctl.odom_t = time.time()
+    ctl._velocity = lambda: (0.0, 0.5)         # the mode wants to turn on the spot
+    v, w = ctl.velocity()
+    assert not (v == 0.0 and w != 0.0)
+
+
+def test_set_home_without_a_position_is_refused():
+    ctl = wn.Controller()
+    assert ctl.set_mode("sethome") is False

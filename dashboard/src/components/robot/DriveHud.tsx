@@ -159,13 +159,13 @@ export default function DriveHud({
   };
   if (isTouchDevice()) {
     const steer = (
-      <div className="pointer-events-auto flex gap-3">
+      <div className={cn("flex gap-3", pinned && "pointer-events-auto")}>
         {pedal("left", ArrowLeft, "Left")}
         {pedal("right", ArrowRight, "Right")}
       </div>
     );
     const pedals = (
-      <div className="pointer-events-auto flex flex-col gap-3">
+      <div className={cn("flex flex-col gap-3", pinned && "pointer-events-auto")}>
         {pedal("forward", ArrowUp, "Gas", "h-28 w-24")}
         {pedal("backward", ArrowDown, "Reverse", "h-20 w-24")}
       </div>

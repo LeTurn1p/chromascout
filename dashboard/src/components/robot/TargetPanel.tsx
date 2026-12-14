@@ -17,7 +17,10 @@ export default function TargetPanel() {
   const call = useCallback(async (fn: () => Promise<TargetInfo>, ok?: string) => {
     setBusy(true);
     try {
-      setInfo(await fn());
+      const res = await fn();
+      setInfo(res);
+      if (res.taught === null) throw new Error("No camera picture - nothing was saved");
+      if (res.taught) toast.success(`Taught "${res.taught}"`);
       if (ok) toast.success(ok);
     } catch (e) {
       toast.error(`Camera: ${(e as Error).message}`);
@@ -27,13 +30,24 @@ export default function TargetPanel() {
   }, []);
 
   useEffect(() => {
-    if (info) return;
-    // the camera runs only while the robot is started: keep asking until it answers
-    const ask = () => cameraApi.targets().then(setInfo).catch(() => undefined);
+    // the camera runs only while the robot is started: keep checking it (paused while the tab is hidden)
+    let fails = 0;
+    const ask = () => {
+      if (document.hidden) return;
+      cameraApi
+        .targets()
+        .then((r) => {
+          fails = 0;
+          setInfo(r);
+        })
+        .catch(() => {
+          if (++fails >= 2) setInfo(null);
+        });
+    };
     ask();
-    const id = setInterval(ask, 5000);
+    const id = setInterval(ask, 4000);
     return () => clearInterval(id);
-  }, [info]);
+  }, []);
 
   if (!info) {
     return (
@@ -58,7 +72,7 @@ export default function TargetPanel() {
             <button
               className={btn}
               disabled={busy || !name.trim()}
-              onClick={() => call(() => cameraApi.teachSave(name.trim()), `Taught "${name.trim()}"`)}
+              onClick={() => call(() => cameraApi.teachSave(name.trim()))}
             >
               <Save className="h-3.5 w-3.5" /> Save
             </button>

@@ -26,6 +26,11 @@ export function useRobotState(baseUrl: string) {
     setLastOk(null);
     fails.current = 0;
     const tick = async () => {
+      if (document.hidden) {
+        // nothing to show in a hidden tab: do not spend the hotspot's data, look again shortly
+        timer = window.setTimeout(tick, 500);
+        return;
+      }
       try {
         const t0 = performance.now();
         const raw = await robotApi.state();
@@ -53,7 +58,7 @@ export function useRobotState(baseUrl: string) {
     };
     tick();
     const staleCheck = window.setInterval(() => {
-      if (lastOkRef.current && Date.now() - lastOkRef.current > STALE_MS)
+      if (!document.hidden && lastOkRef.current && Date.now() - lastOkRef.current > STALE_MS)
         setLink((l) => (l === "online" ? "stale" : l));
     }, 300);
     return () => {
