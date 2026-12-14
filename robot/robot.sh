@@ -49,6 +49,7 @@ fi
 RUN="logs/$(date +%Y-%m-%d_%H-%M-%S)"
 mkdir -p "$RUN"
 ln -sfn "$(basename "$RUN")" logs/latest
+export ROBOT_RUN_DIR="$DIR/$RUN"
 # shellcheck disable=SC2012
 ls -1d logs/20*/ 2>/dev/null | head -n -"$KEEP_RUNS" | xargs -r rm -rf       # keep the newest runs only
 
@@ -97,7 +98,11 @@ HEALTH_PID=$!
 echo "[robot] Starting the motor bridge ($PY)"
 "$PY" -u "$DIR/gopigo_udp.py" > >(stamp > "$RUN/gopigo.log") 2>&1 &
 BRIDGE_PID=$!
-sleep 3
+for i in $(seq 1 40); do                      # wait (max 20 s) until the gyro is calibrated and the bridge is ready:
+    grep -q "Ready" "$RUN/gopigo.log" 2>/dev/null && break   # the lidar must not start spinning during it
+    kill -0 "$BRIDGE_PID" 2>/dev/null || break
+    sleep 0.5
+done
 if kill -0 "$BRIDGE_PID" 2>/dev/null; then
     grep "Ready" "$RUN/gopigo.log" || echo "[robot] Motor bridge is running (log: $RUN/gopigo.log)"
 else
@@ -134,5 +139,5 @@ TTY=""
 [ -t 0 ] && [ -t 1 ] && TTY="-it"
 # the container's output goes to the screen AND to ros.log (tee -i: Ctrl+C does not cut the log short)
 docker run $TTY --rm --name slam --network host --ipc host --privileged \
-    -e PYTHONDONTWRITEBYTECODE=1 -v /dev:/dev -v "$DIR":/robot robot-slam 2>&1 | tee -i "$RUN/ros.log"
+    -e PYTHONDONTWRITEBYTECODE=1 -e ROBOT_RUN_DIR="/robot/$RUN" -v /dev:/dev -v "$DIR":/robot robot-slam 2>&1 | tee -i "$RUN/ros.log"
 echo "[robot] Container exited (code ${PIPESTATUS[0]})" | tee -a "$RUN/ros.log"

@@ -85,4 +85,14 @@ def generate_launch_description():
     nodes = [lidar, lidar_tf, gopigo, slam, web]
     if S["web"]["foxglove"]:
         nodes.append(foxglove)
+    run_dir = os.environ.get("ROBOT_RUN_DIR")
+    if S["record"]["enabled"] and run_dir:
+        # this run's ROS data into logs/<run>/bag (stopped cleanly with the rest when the robot stops)
+        topics = ["/odom", "/tf", "/tf_static", "/map", "/battery_voltage", "/lifted"]
+        if S["record"]["scans"]:
+            topics.append("/scan")
+        nodes.append(ExecuteProcess(
+            cmd=["ros2", "bag", "record", "-s", "mcap", "-o", os.path.join(run_dir, "bag")] + topics,
+            output="screen",
+        ))
     return LaunchDescription(nodes)

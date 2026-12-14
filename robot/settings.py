@@ -79,6 +79,10 @@ DEFAULTS = {
         "internal_port": 5001,
         "foxglove": False,
     },
+    "record": {
+        "enabled": True,
+        "scans": True,
+    },
     "driving": {
         "default_speed": 0.10,
         "max_speed": 0.25,

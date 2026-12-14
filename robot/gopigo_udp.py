@@ -17,6 +17,7 @@ Run:  python3 gopigo_udp.py
 """
 import json
 import math
+import os
 import signal
 import socket
 import time
@@ -120,6 +121,18 @@ def main():
     rx.setblocking(False)
     tx = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 
+    rec = None                         # gyro.csv: gyro + wheel encoders of this run, 50 rows a second
+    run_dir = os.environ.get("ROBOT_RUN_DIR")
+    if _S["record"]["enabled"] and run_dir:
+        try:
+            rec = open(os.path.join(run_dir, "gyro.csv"), "w", buffering=1 << 16)
+            rec.write("t,enc_l_deg,enc_r_deg,cmd_l_dps,cmd_r_dps,moving,still,lifted,"
+                      "gyro_ok,yaw_deg,rate_dps,bias_dps,volt\n")
+            print("[gopigo_udp] Recording gyro and encoders to %s/gyro.csv" % run_dir)
+        except OSError as e:
+            print("[gopigo_udp] Cannot record gyro.csv: %s" % e)
+    rec_flush_t = time.time()
+
     print("[gopigo_udp] Ready. Battery %.2f V" % gpg.volt())
     moving = False
     cur_left = cur_right = 0.0        # what the motors are told now (after the soft start)
@@ -216,6 +229,11 @@ def main():
                     gyro.set_still(not moving and now - enc_change_t > 0.3)
                     yaw, rate, ok = gyro.read()
                     if now - gerr_t > 10.0:                  # report failed gyro reads (heading accuracy)
+                        print("[gopigo_udp] Gyro diag: still=%s moving=%s tgt=(%.1f,%.1f) cur=(%.1f,%.1f) "
+                              "enc=(%s,%s) enc_age=%.1fs bias=%.3f heading=%.1f deg"
+                              % (gyro.still, moving, tgt_left, tgt_right, cur_left, cur_right,
+                                 left_deg, right_deg, now - enc_change_t, gyro.bias, math.degrees(yaw)),
+                              flush=True)
                         if gyro.err_total > gerr_n:
                             print("[gopigo_udp] Gyro: %d failed reads in %.0f s (I2C bus)"
                                   % (gyro.err_total - gerr_n, now - gerr_t))
@@ -226,6 +244,17 @@ def main():
                     roll, pitch = gyro.attitude()
                     msg["roll"], msg["pitch"] = round(roll, 1), round(pitch, 1)
                 tx.sendto(json.dumps(msg).encode(), STATE_ADDR)
+                if rec is not None:
+                    if gyro is not None:
+                        g = "%d,%d,%d,%.3f,%.3f,%.4f" % (gyro.still, lifted, ok, math.degrees(yaw),
+                                                         math.degrees(rate), gyro.bias)
+                    else:
+                        g = ",,,,,"
+                    rec.write("%.3f,%d,%d,%.1f,%.1f,%d,%s,%s\n" % (now, left_deg, right_deg, cur_left, cur_right,
+                                                                    moving, g, "" if volt is None else volt))
+                    if now - rec_flush_t > 1.0:          # at most 1 s of data lost if the power goes
+                        rec.flush()
+                        rec_flush_t = now
             except Exception as e:
                 if now - last_err_t > 5.0:
                     print("[gopigo_udp] Encoder error:", e)
@@ -242,6 +271,8 @@ def main():
             float_motors()
         except Exception:
             pass
+        if rec is not None:
+            rec.close()
         if gyro is not None:
             gyro.close()
         low.close()

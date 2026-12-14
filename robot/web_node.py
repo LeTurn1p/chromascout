@@ -363,6 +363,7 @@ class Controller:
             if not self.crumbs:
                 self.crumbs = [(x, y)]
                 self.start_th = th
+                print("[pose] start point set at x=%.2f y=%.2f (%s frame)" % (x, y, src), flush=True)
                 return
             if self.mode == "home":
                 return
@@ -1280,7 +1281,10 @@ class MapManager:
     # ---------- helpers
     def _set(self, **kw):
         with self.ctl.lock:
+            changed = "status" in kw and kw["status"] != self.ctl.map_info.get("status")
             self.ctl.map_info.update(kw)
+        if changed:                                    # map events into ros.log (frame changes are found by these)
+            print("[maps] %s" % kw["status"], flush=True)
 
     def _names(self):
         try:
@@ -1924,8 +1928,32 @@ def main():
                                      "height": i.height, "res": i.resolution,
                                      "ox": i.origin.position.x, "oy": i.origin.position.y}
 
+        def _log_map_jump(self):
+            """map -> odom changes only when SLAM corrects the pose or the map frame changes (reset, load).
+            Log every jump so a moved start point can be traced to its cause."""
+            try:
+                tr = self.tf_buf.lookup_transform("map", "odom", rclpy.time.Time())
+            except Exception:
+                return
+            t, q = tr.transform.translation, tr.transform.rotation
+            cur = (t.x, t.y, 2.0 * math.atan2(q.z, q.w))
+            prev = getattr(self, "_m2o", None)
+            self._m2o = cur
+            if prev is None:
+                return
+            dth = math.degrees((cur[2] - prev[2] + math.pi) % (2 * math.pi) - math.pi)
+            dist = math.hypot(cur[0] - prev[0], cur[1] - prev[1])
+            if dist > 0.2 or abs(dth) > 5.0:
+                with self.ctl.lock:
+                    pose, start = self.ctl.pose, (self.ctl.crumbs[0] if self.ctl.crumbs else None)
+                print("[pose] map->odom jumped %.2f m, %.1f deg (now x=%.2f y=%.2f th=%.1f deg); robot %s; start %s"
+                      % (dist, dth, cur[0], cur[1], math.degrees(cur[2]),
+                         "-" if pose is None else "%.2f,%.2f" % pose[:2],
+                         "-" if start is None else "%.2f,%.2f" % start), flush=True)
+
         def read_pose(self):
             """Robot pose in the SLAM map (map -> base_link). Falls back to wheel odometry."""
+            self._log_map_jump()
             try:
                 tr = self.tf_buf.lookup_transform("map", "base_link", rclpy.time.Time())
                 age = (self.get_clock().now() - rclpy.time.Time.from_msg(tr.header.stamp)).nanoseconds * 1e-9
