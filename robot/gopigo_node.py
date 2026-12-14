@@ -23,7 +23,8 @@ import time
 
 STATE_ADDR = ("127.0.0.1", 5005)      # we listen here for encoder data
 CMD_ADDR = ("127.0.0.1", 5006)        # gopigo_udp.py listens here for wheel speeds
-CMD_TIMEOUT_S = 0.5                   # stop if /cmd_vel has been silent this long
+STATE_TIMEOUT_S = 0.3                 # no encoder state from gopigo_udp.py this long: odometry is not published
+CMD_TIMEOUT_S = 0.3                   # stop if /cmd_vel has been silent this long (web_node sends at 10 Hz)
 
 
 class DiffDrive:
@@ -79,6 +80,8 @@ class DiffDrive:
 
     def wheels(self, v, w):
         """Robot speed (m/s, rad/s) -> (left, right) wheel speed in degrees per second."""
+        if not (math.isfinite(v) and math.isfinite(w)):
+            return 0.0, 0.0
         half = w * self.track / self.turn_scale / 2.0
         to_dps = 360.0 / (math.pi * self.d * self.dist_scale)
         left, right = (v - half) * to_dps / self.left_scale, (v + half) * to_dps / self.right_scale
@@ -149,11 +152,15 @@ def main():
                 % (self.drive.turn_scale, self.drive.dist_scale, self.drive.left_scale, self.drive.right_scale))
 
         def on_cmd(self, msg):
-            self.cmd = (float(msg.linear.x), float(msg.angular.z))
+            v, w = float(msg.linear.x), float(msg.angular.z)
+            self.cmd = (v, w) if math.isfinite(v) and math.isfinite(w) else (0.0, 0.0)   # NaN/inf = stop
             self.cmd_t = time.time()
 
         def send_cmd(self):
-            fresh = time.time() - self.cmd_t < CMD_TIMEOUT_S
+            # no state from gopigo_udp.py lately (encoders failing, bridge gone): wheel odometry is frozen, so
+            # driving on would be blind - stop until it reports again
+            now = time.time()
+            fresh = now - self.cmd_t < CMD_TIMEOUT_S and now - self.last_state_t < STATE_TIMEOUT_S
             v, w = self.cmd if fresh else (0.0, 0.0)
             if v != 0.0 or w != 0.0:
                 left, right = self.drive.wheels(v, w)
@@ -191,7 +198,8 @@ def main():
                         self.get_logger().warn("Robot picked up" if lifted else "Robot put down")
                 except Exception:
                     continue
-            self.publish()
+            if time.time() - self.last_state_t < STATE_TIMEOUT_S:
+                self.publish()                 # a frozen pose with a fresh time stamp would look like standing still
 
         def publish(self):
             d = self.drive

@@ -9,21 +9,20 @@ robot:                          # size and calibration of the GoPiGo3
   turn_scale: 0.9715            # 5 turns on the spot (used only when the gyro is off)
   left_wheel_scale: 1.0         # robot curves while driving "straight": correct with these two
   right_wheel_scale: 1.0
-  max_wheel_dps: 300            # wheel speed limit, degrees per second
-  radius_m: 0.20                # "hitbox": circle round the middle of the wheel axle that the robot needs to
+  max_wheel_dps: 300            # wheel speed limit, degrees per second                # "hitbox": circle round the middle of the wheel axle that the robot needs to
                                 # turn on the spot. Routes keep this far from walls; no turning on the spot
                                 # while something is inside it (the robot backs off / drives clear first)
 
 motors:
-  accel_dps_s: 600              # soft start: 0 -> 300 deg/s in 0.5 s (bigger = livelier, more current)
+  accel_dps_s: 300              # soft start: 0 -> 300 deg/s in 0.5 s (bigger = livelier, more current)
   decel_dps_s: 1200             # slowing down / stopping
-  watchdog_s: 0.5               # no drive commands this long = stop
+  watchdog_s: 0.4               # no drive commands this long = stop
 
 gyro:                           # Grove 6-Axis (LSM6DS3) on the Grove I2C port
   enabled: true
   sign: -1.0                    # -1.0 = sensor mounted upside down (turning left must increase heading)
   scale: 1.0                    # 5-turn test: 1800 / degrees shown
-  bias_start_s: 2.0             # keep the robot still this long after starting
+  bias_start_s: 5.0             # keep the robot still this long after starting
   lift_tilt_deg: 10.0           # tilted more than this = picked up (motors stop)
 
 lidar:                          # YDLIDAR X4-Pro
@@ -41,30 +40,35 @@ camera:                         # Camera Module 3 Wide NoIR
   rotate_180: false
   full_view: true               # true = whole 102 deg view (sensor mode 2304x1296); false = camera picks (may crop)
   hfov_deg: 102.0               # horizontal view angle; used to place objects on the map
-  hsv_low:  [35, 80, 60]        # colour of the object, OpenCV HSV (hue 0-179). Tune with http://ROBOT-IP:8080/mask.jpg
-  hsv_high: [85, 255, 255]
+  hsv_low:  [170, 95, 90]        # colour of the object, OpenCV HSV (hue 0-179). Tune with http://ROBOT-IP:8080/mask.jpg
+  hsv_high: [179, 185, 255]
+  hsv_low2: [0, 95, 90]
+  hsv_high2: [12, 185, 255]
   min_area_frac: 0.002          # smallest blob counted as the object, part of the picture (0.002 = 0.2 %)
   confirm_s: 0.2                # seen / lost this long before it counts
-
+  teach_box: [0.12, 0.40]       # teaching box in the middle of the picture: width, height (share of picture)
+  backproj_threshold: 50        # 0-255: how well a pixel must match the taught colours
+  match_min: 0.4                # Bhattacharyya distance 0 = identical, 1 = nothing alike
+  match_min_px: 150             # smaller candidates (far away) skip the check
 web:
   port: 5000                    # dashboard (robot_hub.py, always on)
   internal_port: 5001           # robot's own web node while the robot runs (the hub passes data on)
   foxglove: false               # true = also start the Foxglove bridge (ws://ROBOT-IP:8765) for ROS debugging
 
 driving:                        # manual driving from the dashboard
-  default_speed: 0.10           # m/s
+  default_speed: 0.15           # m/s
   max_speed: 0.25
   front_stop_m: 0.30            # forward is blocked closer than this (all modes)
 
 auto:                           # Auto explore (mapping)
-  max_speed: 0.15
-  max_turn: 0.35                # rad/s, slow turns keep the map sharp
+  max_speed: 0.10
+  max_turn: 0.15                # rad/s, slow turns keep the map sharp
   turn_pause_s: 1.0             # stand still before and after every turn on the spot
   avoid_m: 0.45                 # turn away when something is closer than this ahead
   style: wander                 # wander = drive ahead until something is in the way, turn, carry on;
                                 #   drives to an unmapped edge only when the map stops growing
                                 # frontier = always drive to the nearest unmapped edge (stops to think at each)
-  wander_stall_s: 20            # wander: map has not grown this long -> go to the nearest unmapped edge
+  wander_stall_s: 40            # wander: map has not grown this long -> go to the nearest unmapped edge
 
 find:                           # Find object
   stop_distance_m: 0.35         # stop this far in front of the object (lidar)
@@ -77,9 +81,9 @@ low_sensors:                    # sensors low at the front, for obstacles under 
   distance_sensor: true         # Dexter Distance Sensor (VL53L0X) in a Grove I2C port: true / false
   x_m: 0.08                     # where they sit: forward from the middle of the wheel axle
   y_m: -0.015                   # left (negative = right)
-  stop_m: 0.35                  # nothing may come closer than this to the sensor when driving forward
+  stop_m: 0.2                  # nothing may come closer than this to the sensor when driving forward
   max_range_m: 0.5              # readings farther than this are ignored (the floor shows up beyond)
 
 maps:                           # recognising a saved map at start-up
-  match_threshold: 0.80
+  match_threshold: 0.65
   verify_threshold: 0.65
